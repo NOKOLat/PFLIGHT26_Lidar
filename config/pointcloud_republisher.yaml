@@ -1,0 +1,6 @@
+pointcloud_republisher:
+  ros__parameters:
+    bag_path: raw_data/nokolat_pointcloud_Building2_03
+    topic_name: /livox/pointcloud
+    publish_rate_hz: 10.0
+    integration_time_sec: 5.0

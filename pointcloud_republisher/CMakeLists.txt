@@ -13,6 +13,7 @@ find_package(sensor_msgs REQUIRED)
 find_package(rmw REQUIRED)
 
 add_executable(pointcloud_republisher_node
+  src/main.cpp
   src/pointcloud_republisher_node.cpp
 )
 

@@ -1,39 +1,33 @@
-#include <chrono>
+#include "pointcloud_republisher_node.hpp"
+
 #include <algorithm>
-#include <deque>
+#include <chrono>
 #include <filesystem>
 #include <memory>
-#include <stdexcept>
-#include <string>
-#include <vector>
 
-#include "rclcpp/rclcpp.hpp"
 #include "rosbag2_cpp/converter_options.hpp"
 #include "rosbag2_cpp/reader.hpp"
 #include "rosbag2_storage/storage_options.hpp"
 #include "rmw/rmw.h"
-#include "sensor_msgs/msg/point_cloud2.hpp"
 
-namespace
-{
-constexpr char kDefaultBagPath[] =
-  "raw_data/nokolat_pointcloud_Building2_01";
-constexpr char kDefaultTopicName[] = "/livox/pointcloud";
-constexpr double kDefaultPublishRateHz = 10.0;
-constexpr double kDefaultIntegrationTimeSec = 1.0;
-constexpr std::size_t kDefaultQueueDepth = 3;
+namespace {
+
+// デフォルト設定値
+constexpr char k_default_bag_path[] = "raw_data/nokolat_pointcloud_Building2_01";
+constexpr char k_default_topic_name[] = "/livox/pointcloud";
+constexpr double k_default_publish_rate_hz = 10.0;
+constexpr double k_default_integration_time_sec = 1.0;
+constexpr std::size_t k_default_queue_depth = 3;
+
 }  // namespace
 
-class PointCloudRepublisherNode : public rclcpp::Node
-{
-public:
-  explicit PointCloudRepublisherNode(const rclcpp::NodeOptions & options)
-  : Node("pointcloud_republisher", options)
-  {
-    declare_parameter<std::string>("bag_path", kDefaultBagPath);
-    declare_parameter<std::string>("topic_name", kDefaultTopicName);
-    declare_parameter<double>("publish_rate_hz", kDefaultPublishRateHz);
-    declare_parameter<double>("integration_time_sec", kDefaultIntegrationTimeSec);
+PointCloudRepublisherNode::PointCloudRepublisherNode(const rclcpp::NodeOptions& options)
+    : Node("pointcloud_republisher", options) {
+
+    declare_parameter<std::string>("bag_path", k_default_bag_path);
+    declare_parameter<std::string>("topic_name", k_default_topic_name);
+    declare_parameter<double>("publish_rate_hz", k_default_publish_rate_hz);
+    declare_parameter<double>("integration_time_sec", k_default_integration_time_sec);
 
     bag_path_ = get_parameter("bag_path").as_string();
     topic_name_ = get_parameter("topic_name").as_string();
@@ -41,37 +35,60 @@ public:
     integration_time_sec_ = get_parameter("integration_time_sec").as_double();
 
     if (bag_path_.empty()) {
-      throw std::runtime_error("bag_path parameter is empty");
+
+        RCLCPP_FATAL(get_logger(), "bag_path parameter is empty");
+        rclcpp::shutdown();
+        return;
     }
+
     if (topic_name_.empty()) {
-      throw std::runtime_error("topic_name parameter is empty");
+
+        RCLCPP_FATAL(get_logger(), "topic_name parameter is empty");
+        rclcpp::shutdown();
+        return;
     }
+
     if (publish_rate_hz_ <= 0.0) {
-      throw std::runtime_error("publish_rate_hz must be positive");
+
+        RCLCPP_FATAL(get_logger(), "publish_rate_hz must be positive");
+        rclcpp::shutdown();
+        return;
     }
+
     if (integration_time_sec_ <= 0.0) {
-      throw std::runtime_error("integration_time_sec must be positive");
+
+        RCLCPP_FATAL(get_logger(), "integration_time_sec must be positive");
+        rclcpp::shutdown();
+        return;
     }
 
-    load_bag_messages();
-    integration_window_messages_ = std::max<std::size_t>(
-      1, static_cast<std::size_t>(integration_time_sec_ * publish_rate_hz_));
+    if (!LoadBagMessages()) {
 
-    auto qos = rclcpp::QoS(rclcpp::KeepLast(kDefaultQueueDepth)).reliable().durability_volatile();
+        rclcpp::shutdown();
+        return;
+    }
+
+    integration_window_messages_ = std::max<std::size_t>(
+        1, static_cast<std::size_t>(integration_time_sec_ * publish_rate_hz_));
+
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(k_default_queue_depth))
+        .reliable()
+        .durability_volatile();
     publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(topic_name_, qos);
 
     const auto timer_period = std::chrono::duration<double>(1.0 / publish_rate_hz_);
     timer_ = create_wall_timer(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(timer_period),
-      std::bind(&PointCloudRepublisherNode::on_timer, this));
-  }
+        std::chrono::duration_cast<std::chrono::nanoseconds>(timer_period),
+        std::bind(&PointCloudRepublisherNode::OnTimer, this));
+}
 
-private:
-  void load_bag_messages()
-  {
+// Rosbag2ファイルからポイントクラウドメッセージを読み込む
+// 成功時は true、失敗時は false を返す
+bool PointCloudRepublisherNode::LoadBagMessages() {
+
     rosbag2_cpp::Reader reader;
     rosbag2_storage::StorageOptions storage_options;
-    resolved_bag_path_ = resolve_workspace_path(bag_path_);
+    resolved_bag_path_ = ResolveWorkspacePath(bag_path_);
     storage_options.uri = resolved_bag_path_;
     storage_options.storage_id = "sqlite3";
 
@@ -81,80 +98,115 @@ private:
 
     reader.open(storage_options, converter_options);
 
+    // Rosbag2からメッセージを順序に読む
     while (reader.has_next()) {
-      auto bag_message = reader.read_next();
-      if (bag_message->topic_name != topic_name_) {
-        continue;
-      }
 
-      rclcpp::SerializedMessage serialized_message(*bag_message->serialized_data);
-      sensor_msgs::msg::PointCloud2 cloud_message;
-      rclcpp::Serialization<sensor_msgs::msg::PointCloud2> serializer;
-      serializer.deserialize_message(&serialized_message, &cloud_message);
-      messages_.push_back(std::move(cloud_message));
+        auto bag_message = reader.read_next();
+        // 指定したトピックのメッセージのみ処理
+        if (bag_message->topic_name != topic_name_) {
+
+            continue;
+        }
+
+        // シリアル化されたメッセージをPointCloud2型にデシリアライズ
+        rclcpp::SerializedMessage serialized_message(*bag_message->serialized_data);
+        sensor_msgs::msg::PointCloud2 cloud_message;
+        rclcpp::Serialization<sensor_msgs::msg::PointCloud2> serializer;
+        serializer.deserialize_message(&serialized_message, &cloud_message);
+        messages_.push_back(std::move(cloud_message));
     }
 
     if (messages_.empty()) {
-      throw std::runtime_error("No PointCloud2 messages were loaded from the bag");
+
+        RCLCPP_FATAL(
+            get_logger(),
+            "No PointCloud2 messages were loaded from the bag");
+        return false;
     }
 
     RCLCPP_INFO(
-      get_logger(),
-      "Loaded %zu PointCloud2 messages from %s for topic %s. Integration window: %zu messages (%0.3f sec)",
-      messages_.size(), resolved_bag_path_.c_str(), topic_name_.c_str(),
-      integration_window_messages_, integration_time_sec_);
-  }
+        get_logger(),
+        "Loaded %zu PointCloud2 messages from %s for topic %s. "
+        "Integration window: %zu messages (%0.3f sec)",
+        messages_.size(),
+        resolved_bag_path_.c_str(),
+        topic_name_.c_str(),
+        integration_window_messages_,
+        integration_time_sec_);
 
-  std::string resolve_workspace_path(const std::string & path) const
-  {
+    return true;
+}
+
+// 相対パスを絶対パスに変換する（既に絶対パスならそのまま返す）
+std::string PointCloudRepublisherNode::ResolveWorkspacePath(const std::string& path) const {
+
     const std::filesystem::path path_object(path);
     if (path_object.is_absolute()) {
-      return path;
+
+        return path;
     }
 
-    return (std::filesystem::current_path() / path_object).lexically_normal().string();
-  }
+    return (std::filesystem::current_path() / path_object)
+        .lexically_normal()
+        .string();
+}
 
-  void on_timer()
-  {
+// タイマーコールバック：定期的にメッセージを処理して発行する
+void PointCloudRepublisherNode::OnTimer() {
+
     if (current_index_ >= messages_.size()) {
-      if (!window_messages_.empty()) {
-        publish_window_messages();
-      }
-      RCLCPP_INFO(get_logger(), "Finished replaying %zu messages", messages_.size());
-      timer_->cancel();
-      rclcpp::shutdown();
-      return;
+
+        if (!window_messages_.empty()) {
+
+            PublishWindowMessages();
+        }
+
+        RCLCPP_INFO(get_logger(), "Finished replaying %zu messages", messages_.size());
+        timer_->cancel();
+        rclcpp::shutdown();
+        return;
     }
 
+    // ウィンドウにメッセージを追加
     window_messages_.push_back(messages_[current_index_]);
+    // ウィンドウサイズが最大値を超えたら古いメッセージを削除
     while (window_messages_.size() > integration_window_messages_) {
-      window_messages_.pop_front();
+
+        window_messages_.pop_front();
     }
+
     ++current_index_;
 
-    publish_window_messages();
-  }
+    PublishWindowMessages();
+}
 
-  void publish_window_messages()
-  {
+// ウィンドウ内のメッセージを統合して発行する
+void PointCloudRepublisherNode::PublishWindowMessages() {
+
     if (window_messages_.empty()) {
-      return;
+
+        return;
     }
 
     auto integrated_message = window_messages_.front();
-    validate_window_messages();
+    if (!ValidateWindowMessages()) {
 
+        return;
+    }
+
+    // 全メッセージの統計情報を計算
     std::size_t total_width = 0;
     std::size_t total_bytes = 0;
     bool is_dense = true;
-    for (const auto & message : window_messages_) {
-      total_width += message.width;
-      total_bytes += message.data.size();
-      is_dense = is_dense && message.is_dense;
+    for (const auto& message : window_messages_) {
+
+        total_width += message.width;
+        total_bytes += message.data.size();
+        is_dense = is_dense && message.is_dense;
     }
 
-    integrated_message.header.stamp = current_time_stamp();
+    // 統合メッセージのメタデータを設定
+    integrated_message.header.stamp = CurrentTimeStamp();
     integrated_message.height = 1;
     integrated_message.width = static_cast<uint32_t>(total_width);
     integrated_message.row_step = integrated_message.point_step * integrated_message.width;
@@ -162,70 +214,63 @@ private:
     integrated_message.data.clear();
     integrated_message.data.reserve(total_bytes);
 
-    for (const auto & message : window_messages_) {
-      integrated_message.data.insert(
-        integrated_message.data.end(), message.data.begin(), message.data.end());
+    // 全メッセージのポイントデータを統合
+    for (const auto& message : window_messages_) {
+
+        integrated_message.data.insert(
+            integrated_message.data.end(),
+            message.data.begin(),
+            message.data.end());
     }
 
     publisher_->publish(integrated_message);
 
     RCLCPP_INFO(
-      get_logger(),
-      "Published integrated cloud from %zu messages (%0.3f sec)",
-      window_messages_.size(),
-      window_messages_.size() / publish_rate_hz_);
-  }
+        get_logger(),
+        "Published integrated cloud from %zu messages (%0.3f sec)",
+        window_messages_.size(),
+        window_messages_.size() / publish_rate_hz_);
+}
 
-  void validate_window_messages() const
-  {
-    const auto & base = window_messages_.front();
-    for (const auto & message : window_messages_) {
-      if (message.header.frame_id != base.header.frame_id) {
-        throw std::runtime_error("PointCloud2 frame_id differs within the integration window");
-      }
-      if (message.fields != base.fields || message.point_step != base.point_step ||
-        message.is_bigendian != base.is_bigendian)
-      {
-        throw std::runtime_error("PointCloud2 layout differs within the integration window");
-      }
+// ウィンドウ内のメッセージが互換性のあるレイアウトであることを確認する
+// 成功時は true、失敗時は false を返す
+bool PointCloudRepublisherNode::ValidateWindowMessages() const {
+
+    // 最初のメッセージを基準として他のメッセージと比較
+    const auto& base = window_messages_.front();
+    for (const auto& message : window_messages_) {
+
+        // フレームID（座標系）の確認
+        if (message.header.frame_id != base.header.frame_id) {
+
+            RCLCPP_ERROR(
+                get_logger(),
+                "PointCloud2 frame_id differs within the integration window");
+            return false;
+        }
+
+        // ポイント形式（fields, point_step, エンディアン）の確認
+        if (message.fields != base.fields ||
+            message.point_step != base.point_step ||
+            message.is_bigendian != base.is_bigendian) {
+
+            RCLCPP_ERROR(
+                get_logger(),
+                "PointCloud2 layout differs within the integration window");
+            return false;
+        }
     }
-  }
 
-  builtin_interfaces::msg::Time current_time_stamp() const
-  {
+    return true;
+}
+
+// 現在時刻をメッセージ形式で返す
+builtin_interfaces::msg::Time PointCloudRepublisherNode::CurrentTimeStamp() const {
+
     const auto stamp = now();
     builtin_interfaces::msg::Time time_msg;
+    // ナノ秒から秒とナノ秒成分に分割（1秒 = 10^9 ナノ秒）
     time_msg.sec = static_cast<int32_t>(stamp.nanoseconds() / 1000000000LL);
     time_msg.nanosec = static_cast<uint32_t>(stamp.nanoseconds() % 1000000000LL);
     return time_msg;
-  }
-
-  std::string bag_path_;
-  std::string topic_name_;
-  double publish_rate_hz_{kDefaultPublishRateHz};
-  double integration_time_sec_{kDefaultIntegrationTimeSec};
-  std::size_t integration_window_messages_{1};
-  std::vector<sensor_msgs::msg::PointCloud2> messages_;
-  std::deque<sensor_msgs::msg::PointCloud2> window_messages_;
-  std::string resolved_bag_path_;
-  std::size_t current_index_{0};
-  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_;
-  rclcpp::TimerBase::SharedPtr timer_;
-};
-
-int main(int argc, char * argv[])
-{
-  rclcpp::init(argc, argv);
-
-  try {
-    auto node = std::make_shared<PointCloudRepublisherNode>(rclcpp::NodeOptions());
-    rclcpp::spin(node);
-  } catch (const std::exception & e) {
-    RCLCPP_FATAL(rclcpp::get_logger("pointcloud_republisher"), "%s", e.what());
-    rclcpp::shutdown();
-    return 1;
-  }
-
-  rclcpp::shutdown();
-  return 0;
 }

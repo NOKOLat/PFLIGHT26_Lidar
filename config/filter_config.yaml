@@ -1,0 +1,42 @@
+# ポイントクラウドフィルター設定ファイル
+
+# トピック設定
+topics:
+  input: /livox/pointcloud       # 入力トピック名
+  output: /processed_cloud       # 出力トピック名
+
+# 距離フィルター（PassThrough Filter）
+# 各軸（X、Y、Z）の範囲でポイントをフィルター
+distance_filter:
+  enabled: true             # 距離フィルター全体の有効/無効
+
+  # X軸のフィルター
+  x:
+    enabled: false          # X軸フィルターの有効/無効
+    min: -100.0             # X軸の最小値（メートル）
+    max: 100.0              # X軸の最大値（メートル）
+
+  # Y軸のフィルター
+  y:
+    enabled: false          # Y軸フィルターの有効/無効
+    min: -100.0             # Y軸の最小値（メートル）
+    max: 100.0              # Y軸の最大値（メートル）
+
+  # Z軸（深さ方向）のフィルター
+  z:
+    enabled: true           # Z軸フィルターの有効/無効
+    min: 0.0                # Z軸の最小値（メートル）
+    max: 100.0              # Z軸の最大値（メートル）
+
+# Voxelグリッドフィルター
+# ボクセル格子を使用したダウンサンプリング
+voxel_filter:
+  enabled: true             # フィルターの有効/無効
+  size: 0.05                # ボクセルサイズ（メートル）、小さいほど高解像度
+
+# 統計的外れ値除去フィルター（Statistical Outlier Removal）
+# 統計的に異常なポイントを除去
+statistical_outlier_removal_filter:
+  enabled: true             # フィルターの有効/無効
+  mean_k: 50                # k最近傍の個数（平均距離計算用）
+  std_dev_mul_thresh: 1.0   # 標準偏差の倍数（しきい値）、大きいほど外れ値を許容
